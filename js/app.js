@@ -10,6 +10,8 @@ const K = {
   lang: 'echo.recogLang',
 };
 
+const APP_VERSION = '8';
+
 const SYSTEM_PROMPT = [
   'You are Echo, a warm and encouraging English speaking coach for a Chinese learner.',
   'The student speaks either Chinese or English. Their sentence is transcribed by speech recognition, so ignore punctuation, casing and obvious ASR artifacts.',
@@ -537,7 +539,7 @@ function parseCoachJson(raw) {
   }
 
   return {
-    reply: raw.replace(/```/g, '').trim() || 'Sorry, could you say that again?',
+    reply: '',
     english: '',
     tips: '',
     words: [],
@@ -603,18 +605,7 @@ async function fetchWordsFallback(english, key) {
   return parseWords(obj.words || obj.new_words || obj.vocabulary);
 }
 
-async function askCoach(userText) {
-  const key = getKey();
-  if (!key) throw new Error('请先在设置里填入 DeepSeek API Key');
-
-  const messages = [{ role: 'system', content: SYSTEM_PROMPT }];
-  for (const turn of state.history.slice(-6)) {
-    if (!turn.user || !turn.reply) continue;
-    messages.push({ role: 'user', content: turn.user });
-    messages.push({ role: 'assistant', content: turn.reply });
-  }
-  messages.push({ role: 'user', content: userText });
-
+async function requestCoach(messages, key) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 45000);
 
@@ -630,7 +621,7 @@ async function askCoach(userText) {
         model: 'deepseek-chat',
         messages,
         temperature: 0.9,
-        max_tokens: 600,
+        max_tokens: 800,
         response_format: { type: 'json_object' },
       }),
       signal: ctl.signal,
@@ -649,19 +640,49 @@ async function askCoach(userText) {
     throw new Error('接口出错了（HTTP ' + res.status + '），稍后再试');
   }
 
-  const data = await res.json();
-  const raw = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
-  const turn = parseCoachJson(raw);
+  return res.json();
+}
 
-  if (!turn.reply) throw new Error('教练这次没说话，再试一次？');
+async function askCoach(userText) {
+  const key = getKey();
+  if (!key) throw new Error('请先在设置里填入 DeepSeek API Key');
 
-  if (!turn.words.length && turn.english) {
-    try {
-      turn.words = await fetchWordsFallback(turn.english, key);
-    } catch {}
+  const baseMessages = [{ role: 'system', content: SYSTEM_PROMPT }];
+  for (const turn of state.history.slice(-6)) {
+    if (!turn.user || !turn.reply) continue;
+    baseMessages.push({ role: 'user', content: turn.user });
+    baseMessages.push({ role: 'assistant', content: turn.reply });
+  }
+  baseMessages.push({ role: 'user', content: userText });
+
+  const retryNudge = ' You MUST reply with the required JSON object. Never return an empty response.';
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const messages = attempt === 0
+      ? baseMessages
+      : baseMessages.map((m) => (m.role === 'system' ? { ...m, content: m.content + retryNudge } : m));
+
+    const data = await requestCoach(messages, key);
+    const choice = data.choices && data.choices[0];
+    const raw = (choice && choice.message && choice.message.content) || '';
+    const turn = parseCoachJson(raw);
+
+    if (turn.reply) {
+      if (!turn.words.length && turn.english) {
+        try {
+          turn.words = await fetchWordsFallback(turn.english, key);
+        } catch {}
+      }
+      return turn;
+    }
+
+    console.warn('Echo: empty model response', {
+      attempt,
+      finishReason: choice && choice.finish_reason,
+    });
   }
 
-  return turn;
+  throw new Error('这次没收到教练的回复，点「重试」再来一次');
 }
 
 function isChineseText(text) {
@@ -1002,7 +1023,7 @@ async function forceUpdate() {
   } catch {}
 
   const url = new URL(location.href);
-  url.searchParams.set('v', '7');
+  url.searchParams.set('v', APP_VERSION);
   url.searchParams.set('t', Date.now().toString());
   location.replace(url.toString());
 }
@@ -1073,6 +1094,11 @@ function init() {
   renderHistory();
   updateMicUI();
   updateLangUI();
+
+  const verBadge = document.querySelector('.brand-text .ver');
+  if (verBadge) verBadge.textContent = 'v' + APP_VERSION;
+  const versionLabel = $('#appVersion');
+  if (versionLabel) versionLabel.textContent = 'Echo v' + APP_VERSION;
 
   if ('serviceWorker' in navigator) {
     let refreshing = false;
