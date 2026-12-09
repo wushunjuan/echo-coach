@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE = 'echo-v8';
+const CACHE = 'echo-v9';
 const ASSETS = [
   './',
   './index.html',

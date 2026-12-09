@@ -10,7 +10,7 @@ const K = {
   lang: 'echo.recogLang',
 };
 
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 
 const SYSTEM_PROMPT = [
   'You are Echo, a warm and encouraging English speaking coach for a Chinese learner.',
@@ -605,9 +605,16 @@ async function fetchWordsFallback(english, key) {
   return parseWords(obj.words || obj.new_words || obj.vocabulary);
 }
 
-async function requestCoach(messages, key) {
+function withSystemNote(messages, note) {
+  return messages.map((m) => (m.role === 'system' ? { ...m, content: m.content + note } : m));
+}
+
+async function requestCoach(messages, key, opts = {}) {
+  const jsonMode = opts.jsonMode !== false;
+  const maxTokens = opts.maxTokens || 800;
+  const timeout = opts.timeout || 30000;
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 45000);
+  const timer = setTimeout(() => ctl.abort(), timeout);
 
   let res;
   try {
@@ -617,13 +624,12 @@ async function requestCoach(messages, key) {
         'Content-Type': 'application/json',
         Authorization: 'Bearer ' + key,
       },
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({
         model: 'deepseek-chat',
         messages,
         temperature: 0.9,
-        max_tokens: 800,
-        response_format: { type: 'json_object' },
-      }),
+        max_tokens: maxTokens,
+      }, jsonMode ? { response_format: { type: 'json_object' } } : {})),
       signal: ctl.signal,
     });
   } catch (err) {
@@ -634,10 +640,14 @@ async function requestCoach(messages, key) {
   }
 
   if (!res.ok) {
-    if (res.status === 401) throw new Error('API Key 不对哦，去设置里检查一下吧');
-    if (res.status === 402) throw new Error('DeepSeek 账户余额不足，去官网充值一下');
-    if (res.status === 429) throw new Error('请求太频繁了，歇几秒再说～');
-    throw new Error('接口出错了（HTTP ' + res.status + '），稍后再试');
+    let msg;
+    if (res.status === 401) msg = 'API Key 不对哦，去设置里检查一下吧';
+    else if (res.status === 402) msg = 'DeepSeek 账户余额不足，去官网充值一下';
+    else if (res.status === 429) msg = '请求太频繁了，歇几秒再说～';
+    else msg = '接口出错了（HTTP ' + res.status + '），稍后再试';
+    const err = new Error(msg);
+    if (res.status === 401 || res.status === 402) err.fatal = true;
+    throw err;
   }
 
   return res.json();
@@ -655,14 +665,33 @@ async function askCoach(userText) {
   }
   baseMessages.push({ role: 'user', content: userText });
 
-  const retryNudge = ' You MUST reply with the required JSON object. Never return an empty response.';
+  const textOnlyNote = ' Return ONLY the JSON object as plain text. No markdown fences, no explanations.';
+  const minimalSystem = [
+    'You are Echo, a friendly English coach for a Chinese learner.',
+    'Return ONLY one JSON object: {"reply":"English reply, 1-2 sentences, ending with a question","english":"natural English version of what the student said","tips":"简体中文学习建议，不超过80字","words":[{"word":"...","ipa":"/American English IPA/","meaning":"简体中文释义"}]}',
+    'Give 1-3 items in "words".',
+  ].join('\n');
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const messages = attempt === 0
-      ? baseMessages
-      : baseMessages.map((m) => (m.role === 'system' ? { ...m, content: m.content + retryNudge } : m));
+  const attempts = [
+    { messages: baseMessages, jsonMode: true, maxTokens: 800, timeout: 30000 },
+    { messages: withSystemNote(baseMessages, textOnlyNote), jsonMode: false, maxTokens: 800, timeout: 25000 },
+    { messages: [{ role: 'system', content: minimalSystem }, { role: 'user', content: userText }], jsonMode: false, maxTokens: 600, timeout: 25000, minimal: true },
+  ];
 
-    const data = await requestCoach(messages, key);
+  let lastError = null;
+  let gotResponse = false;
+
+  for (const attempt of attempts) {
+    let data;
+    try {
+      data = await requestCoach(attempt.messages, key, attempt);
+      gotResponse = true;
+    } catch (err) {
+      if (err && err.fatal) throw err;
+      lastError = err;
+      continue;
+    }
+
     const choice = data.choices && data.choices[0];
     const raw = (choice && choice.message && choice.message.content) || '';
     const turn = parseCoachJson(raw);
@@ -676,13 +705,23 @@ async function askCoach(userText) {
       return turn;
     }
 
+    if (attempt.minimal && raw.trim()) {
+      return {
+        reply: raw.replace(/```/g, '').trim(),
+        english: '',
+        tips: '',
+        words: [],
+      };
+    }
+
     console.warn('Echo: empty model response', {
-      attempt,
+      jsonMode: attempt.jsonMode,
       finishReason: choice && choice.finish_reason,
     });
   }
 
-  throw new Error('这次没收到教练的回复，点「重试」再来一次');
+  if (lastError && !gotResponse) throw lastError;
+  throw new Error('这次没收到教练的回复（接口连续返回空内容），点「重试」；如果一直这样，去设置里点「测试 DeepSeek 连接」查一下');
 }
 
 function isChineseText(text) {
@@ -1002,6 +1041,48 @@ function saveSettings(event) {
   toast('记好啦 ✓');
 }
 
+async function testConnection() {
+  const key = (apiKeyInput.value || getKey()).trim();
+  if (!key) {
+    toast('先填入 API Key 再测试');
+    return;
+  }
+
+  toast('正在测试 DeepSeek 连接…');
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
+
+  try {
+    const res = await fetch('https://api.deepseek.com/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + key,
+      },
+      body: JSON.stringify({
+        model: 'deepseek-chat',
+        messages: [{ role: 'user', content: 'Reply with the single word: OK' }],
+        max_tokens: 10,
+      }),
+      signal: ctl.signal,
+    });
+
+    if (!res.ok) {
+      const hint = res.status === 401 ? '（Key 不对）' : res.status === 402 ? '（余额不足）' : '';
+      toast('连接失败：HTTP ' + res.status + hint);
+      return;
+    }
+
+    const data = await res.json();
+    const content = ((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '').trim();
+    toast(content ? '连接正常：' + content.slice(0, 30) : '接口返回空内容：可能被限流或服务异常');
+  } catch (err) {
+    toast(err && err.name === 'AbortError' ? '连接超时，检查网络' : '连接失败：网络错误');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function clearAll() {
   if (!confirm('清空所有对话记录？')) return;
   state.history = [];
@@ -1067,6 +1148,7 @@ function bindEvents() {
   $('#btnCloseSettings').addEventListener('click', closeSettings);
   $('#settingsForm').addEventListener('submit', saveSettings);
   $('#btnClear').addEventListener('click', clearAll);
+  $('#btnTestConn').addEventListener('click', testConnection);
   $('#btnForceUpdate').addEventListener('click', forceUpdate);
 
   rateInput.addEventListener('input', () => {
