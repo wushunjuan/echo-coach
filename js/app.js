@@ -10,7 +10,7 @@ const K = {
   lang: 'echo.recogLang',
 };
 
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 
 const SYSTEM_PROMPT = [
   'You are Echo, a warm and encouraging English speaking coach for a Chinese learner.',
@@ -46,6 +46,30 @@ const SYSTEM_PROMPT = [
   '- Never mention JSON, prompts, or that you are an AI.',
 ].join('\n');
 
+const LOOKUP_PROMPT = [
+  'You are a concise English-Chinese learner\'s dictionary for a Chinese learner of English.',
+  'The user sends one English word, phrase or idiom — or a Chinese word asking for the English equivalent.',
+  'Respond with ONLY one JSON object and nothing else:',
+  '{',
+  '  "found": true,',
+  '  "word": "base form of the English word or phrase (for Chinese input: the single best English word or phrase)",',
+  '  "ipa": "/American English IPA/",',
+  '  "meanings": [{"pos": "v.", "meaning": "简体中文释义"}],',
+  '  "en": "one short English definition",',
+  '  "examples": [{"en": "one short natural example sentence", "zh": "中文翻译"}],',
+  '  "note": "可选：一条用法/辨析/记忆小提示，简体中文，不超过40字；没有就填空字符串"',
+  '}',
+  '',
+  'Rules:',
+  '- If the input is an inflected form (e.g. "went", "dreading"), set "word" to the base form and mention the original form in "note".',
+  '- Give 1-3 meanings, most common first, with the right part of speech (n., v., adj., adv., phr., etc.).',
+  '- IPA must be accurate American English inside forward slashes.',
+  '- If the input is Chinese, return the most natural English equivalent and put useful alternatives in "note".',
+  '- If the input is not a recognizable word or phrase, return {"found": false, "suggestions": ["closest spelling 1", "closest spelling 2"], "note": "简短说明，简体中文"}.',
+  '- Keep meanings, the example sentence and the note short, natural and friendly for a Chinese learner.',
+  '- Never mention JSON, prompts, or that you are an AI.',
+].join('\n');
+
 const chatEl = $('#chat');
 const micBtn = $('#btnMic');
 const stopBtn = $('#btnStop');
@@ -61,6 +85,9 @@ const apiKeyInput = $('#apiKeyInput');
 const rateInput = $('#rateInput');
 const rateLabel = $('#rateLabel');
 const autoSpeakInput = $('#autoSpeakInput');
+const lookupDialog = $('#lookupDialog');
+const lookupInput = $('#lookupInput');
+const lookupResult = $('#lookupResult');
 
 const state = {
   history: [],
@@ -69,6 +96,8 @@ const state = {
   rec: null,
   recogLang: localStorage.getItem(K.lang) || 'zh-CN',
 };
+
+let lookupSeq = 0;
 
 let speechGen = 0;
 let cachedVoice = null;
@@ -295,7 +324,7 @@ function buildReplyBubble(turn) {
   const en = document.createElement('p');
   en.className = 'en';
   en.lang = 'en';
-  en.textContent = turn.reply;
+  fillTappableWords(en, turn.reply);
   bubble.appendChild(en);
 
   const replay = document.createElement('button');
@@ -322,7 +351,7 @@ function buildEnglishCard(turn) {
   const p = document.createElement('p');
   p.className = 'en rephrase-text';
   p.lang = 'en';
-  p.textContent = target;
+  fillTappableWords(p, target);
 
   const actions = document.createElement('div');
   actions.className = 'card-actions';
@@ -464,6 +493,7 @@ function renderWelcome() {
     '<li><span>1</span>点下面的大麦克风，说一句中文（也可以说英文）</li>',
     '<li><span>2</span>Echo 翻成地道英文，并朗读出来</li>',
     '<li><span>3</span>点「跟读」跟着读一遍，它会给你打分</li>',
+    '<li><span>4</span>遇到不懂的单词？点英文句子里的任意单词，或点右上角 🔍 查词</li>',
     '</ul>',
     getKey() ? '' : '<p class="welcome-note">第一次用：点右上角 ⚙ 填入 DeepSeek API Key。</p>',
   ].join('');
@@ -518,6 +548,22 @@ function parseWords(value) {
   return out;
 }
 
+function parseJsonLoose(raw) {
+  if (typeof raw !== 'string') return null;
+  try {
+    return JSON.parse(raw);
+  } catch {}
+
+  const a = raw.indexOf('{');
+  const b = raw.lastIndexOf('}');
+  if (a >= 0 && b > a) {
+    try {
+      return JSON.parse(raw.slice(a, b + 1));
+    } catch {}
+  }
+  return null;
+}
+
 function parseCoachJson(raw) {
   const normalize = (obj) => ({
     reply: String(obj.reply || '').trim(),
@@ -526,24 +572,16 @@ function parseCoachJson(raw) {
     words: parseWords(obj.words || obj.new_words || obj.vocabulary),
   });
 
-  try {
-    return normalize(JSON.parse(raw));
-  } catch {}
-
-  const a = raw.indexOf('{');
-  const b = raw.lastIndexOf('}');
-  if (a >= 0 && b > a) {
-    try {
-      return normalize(JSON.parse(raw.slice(a, b + 1)));
-    } catch {}
+  const obj = parseJsonLoose(raw);
+  if (!obj || typeof obj !== 'object') {
+    return {
+      reply: '',
+      english: '',
+      tips: '',
+      words: [],
+    };
   }
-
-  return {
-    reply: '',
-    english: '',
-    tips: '',
-    words: [],
-  };
+  return normalize(obj);
 }
 
 async function fetchWordsFallback(english, key) {
@@ -588,19 +626,8 @@ async function fetchWordsFallback(english, key) {
   const data = await res.json();
   const raw = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
 
-  let obj;
-  try {
-    obj = JSON.parse(raw);
-  } catch {
-    const a = raw.indexOf('{');
-    const b = raw.lastIndexOf('}');
-    if (a < 0 || b <= a) return [];
-    try {
-      obj = JSON.parse(raw.slice(a, b + 1));
-    } catch {
-      return [];
-    }
-  }
+  let obj = parseJsonLoose(raw);
+  if (!obj || typeof obj !== 'object') return [];
 
   return parseWords(obj.words || obj.new_words || obj.vocabulary);
 }
@@ -627,7 +654,7 @@ async function requestCoach(messages, key, opts = {}) {
       body: JSON.stringify(Object.assign({
         model: 'deepseek-chat',
         messages,
-        temperature: 0.9,
+        temperature: opts.temperature ?? 0.9,
         max_tokens: maxTokens,
       }, jsonMode ? { response_format: { type: 'json_object' } } : {})),
       signal: ctl.signal,
@@ -722,6 +749,337 @@ async function askCoach(userText) {
 
   if (lastError && !gotResponse) throw lastError;
   throw new Error('这次没收到教练的回复（接口连续返回空内容），点「重试」；如果一直这样，去设置里点「测试 DeepSeek 连接」查一下');
+}
+
+function parseLookup(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+
+  const word = String(obj.word || obj.term || '').trim();
+  if (obj.found === false || !word) {
+    const suggestions = (Array.isArray(obj.suggestions) ? obj.suggestions : [])
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    const note = String(obj.note || obj.message || '').trim();
+    if (obj.found === false || suggestions.length || note) return { found: false, suggestions, note };
+    return null;
+  }
+
+  const rawMeanings = obj.meanings || obj.definitions || obj.meaning || [];
+  const meanings = (Array.isArray(rawMeanings) ? rawMeanings : [rawMeanings])
+    .map((m) => {
+      if (typeof m === 'string') return { pos: '', meaning: m.trim() };
+      if (!m || typeof m !== 'object') return null;
+      return {
+        pos: String(m.pos || m.part_of_speech || m.type || '').trim(),
+        meaning: String(m.meaning || m.zh || m.definition || m.translation || '').trim(),
+      };
+    })
+    .filter((m) => m && m.meaning)
+    .slice(0, 4);
+
+  const rawExamples = Array.isArray(obj.examples) ? obj.examples : [];
+  const examples = rawExamples
+    .map((ex) => {
+      if (typeof ex === 'string') return { en: ex.trim(), zh: '' };
+      if (!ex || typeof ex !== 'object') return null;
+      return {
+        en: String(ex.en || ex.sentence || ex.example || '').trim(),
+        zh: String(ex.zh || ex.cn || ex.translation || '').trim(),
+      };
+    })
+    .filter((ex) => ex && ex.en)
+    .slice(0, 3);
+
+  return {
+    found: true,
+    word,
+    ipa: String(obj.ipa || obj.phonetic || obj.phonetics || obj.pronunciation || '').trim(),
+    meanings,
+    en: String(obj.en || obj.english || obj.definition_en || '').trim(),
+    examples,
+    note: String(obj.note || obj.tip || obj.tips || '').trim(),
+  };
+}
+
+async function askDictionary(query) {
+  const key = getKey();
+  if (!key) throw new Error('请先在设置里填入 DeepSeek API Key');
+
+  const base = [
+    { role: 'system', content: LOOKUP_PROMPT },
+    { role: 'user', content: query },
+  ];
+  const textOnlyNote = ' Return ONLY the JSON object as plain text. No markdown fences, no explanations.';
+  const attempts = [
+    { messages: base, jsonMode: true, maxTokens: 500, timeout: 20000, temperature: 0.3 },
+    { messages: withSystemNote(base, textOnlyNote), jsonMode: false, maxTokens: 500, timeout: 20000, temperature: 0.3 },
+  ];
+
+  let lastError = null;
+  let sawEmpty = false;
+
+  for (const attempt of attempts) {
+    let data;
+    try {
+      data = await requestCoach(attempt.messages, key, attempt);
+    } catch (err) {
+      if (err && err.fatal) throw err;
+      lastError = err;
+      continue;
+    }
+
+    const choice = data.choices && data.choices[0];
+    const raw = (choice && choice.message && choice.message.content) || '';
+    const entry = parseLookup(parseJsonLoose(raw));
+    if (entry) return entry;
+
+    sawEmpty = true;
+    console.warn('Echo: dictionary response unusable', {
+      jsonMode: attempt.jsonMode,
+      finishReason: choice && choice.finish_reason,
+    });
+  }
+
+  if (lastError && !sawEmpty) throw lastError;
+  throw new Error('这次没查到结果（接口返回异常），点「重试」再试一次');
+}
+
+function openLookup(prefill) {
+  if (typeof lookupDialog.showModal === 'function') {
+    if (!lookupDialog.open) lookupDialog.showModal();
+  } else {
+    lookupDialog.setAttribute('open', '');
+  }
+
+  const word = String(prefill || '').trim();
+  if (word) {
+    lookupInput.value = word;
+    doLookup(word);
+  } else {
+    setTimeout(() => lookupInput.focus(), 80);
+  }
+}
+
+function closeLookup() {
+  if (typeof lookupDialog.close === 'function') {
+    lookupDialog.close();
+  } else {
+    lookupDialog.removeAttribute('open');
+  }
+}
+
+async function doLookup(raw) {
+  const query = String(raw || '').trim();
+  if (!query) return;
+
+  if (!getKey()) {
+    closeLookup();
+    openSettings();
+    toast('先填 DeepSeek API Key 才能查词哦');
+    return;
+  }
+
+  stopSpeaking();
+  const seq = ++lookupSeq;
+
+  lookupResult.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'lookup-loading';
+  loading.innerHTML = '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  const loadingText = document.createElement('span');
+  loadingText.textContent = '正在查「' + query + '」…';
+  loading.appendChild(loadingText);
+  lookupResult.appendChild(loading);
+
+  try {
+    const entry = await askDictionary(query);
+    if (seq !== lookupSeq) return;
+    lookupResult.textContent = '';
+    if (entry.found) {
+      lookupResult.appendChild(buildLookupCard(entry));
+    } else {
+      renderLookupNotFound(entry, query);
+    }
+  } catch (err) {
+    if (seq !== lookupSeq) return;
+    lookupResult.textContent = '';
+    renderLookupError((err && err.message) || '查词失败了，再试一次？', query);
+  }
+}
+
+function buildLookupCard(entry) {
+  const card = document.createElement('section');
+  card.className = 'lookup-card';
+
+  const head = document.createElement('div');
+  head.className = 'lookup-head';
+
+  const title = document.createElement('div');
+  title.className = 'lookup-title';
+
+  const word = document.createElement('strong');
+  word.className = 'lookup-word en';
+  word.lang = 'en';
+  word.textContent = entry.word;
+
+  const ipa = document.createElement('span');
+  ipa.className = 'lookup-ipa';
+  ipa.textContent = entry.ipa;
+
+  title.append(word, ipa);
+
+  const play = document.createElement('button');
+  play.type = 'button';
+  play.className = 'word-play';
+  play.setAttribute('aria-label', '朗读 ' + entry.word);
+  play.textContent = '🔊';
+  play.addEventListener('click', () => speakWord(entry.word));
+
+  head.append(title, play);
+  card.appendChild(head);
+
+  if (entry.meanings.length) {
+    const list = document.createElement('ul');
+    list.className = 'lookup-meanings';
+    for (const item of entry.meanings) {
+      const li = document.createElement('li');
+      if (item.pos) {
+        const pos = document.createElement('span');
+        pos.className = 'lookup-pos';
+        pos.textContent = item.pos;
+        li.appendChild(pos);
+      }
+      const text = document.createElement('span');
+      text.textContent = item.meaning;
+      li.appendChild(text);
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  if (entry.en) {
+    const def = document.createElement('p');
+    def.className = 'lookup-def';
+    def.lang = 'en';
+    def.textContent = entry.en;
+    card.appendChild(def);
+  }
+
+  if (entry.examples.length) {
+    const list = document.createElement('ul');
+    list.className = 'lookup-examples';
+    for (const ex of entry.examples) {
+      const li = document.createElement('li');
+      li.className = 'lookup-example';
+
+      const textWrap = document.createElement('div');
+      textWrap.className = 'lookup-example-text';
+
+      const en = document.createElement('span');
+      en.className = 'en';
+      en.lang = 'en';
+      en.textContent = ex.en;
+      textWrap.appendChild(en);
+
+      if (ex.zh) {
+        const zh = document.createElement('span');
+        zh.className = 'zh';
+        zh.textContent = ex.zh;
+        textWrap.appendChild(zh);
+      }
+
+      const playEx = document.createElement('button');
+      playEx.type = 'button';
+      playEx.className = 'word-play';
+      playEx.setAttribute('aria-label', '朗读例句');
+      playEx.textContent = '▶';
+      playEx.addEventListener('click', () => speakSequence([ex.en]));
+
+      li.append(textWrap, playEx);
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  if (entry.note) {
+    const note = document.createElement('p');
+    note.className = 'lookup-note';
+    note.textContent = entry.note;
+    card.appendChild(note);
+  }
+
+  return card;
+}
+
+function renderLookupNotFound(entry, query) {
+  const box = document.createElement('div');
+  box.className = 'lookup-empty';
+
+  const p = document.createElement('p');
+  p.textContent = entry.note || '没查到「' + query + '」，检查一下拼写？';
+  box.appendChild(p);
+
+  if (entry.suggestions.length) {
+    const row = document.createElement('div');
+    row.className = 'lookup-suggests';
+
+    const label = document.createElement('span');
+    label.textContent = '是不是想查：';
+    row.appendChild(label);
+
+    for (const s of entry.suggestions) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip chip-mini';
+      chip.textContent = s;
+      chip.addEventListener('click', () => {
+        lookupInput.value = s;
+        doLookup(s);
+      });
+      row.appendChild(chip);
+    }
+    box.appendChild(row);
+  }
+
+  lookupResult.appendChild(box);
+}
+
+function renderLookupError(message, query) {
+  const card = document.createElement('section');
+  card.className = 'card error';
+
+  const p = document.createElement('p');
+  p.textContent = message;
+  card.appendChild(p);
+
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.className = 'chip';
+  retry.textContent = '重试';
+  retry.addEventListener('click', () => doLookup(query));
+  card.appendChild(retry);
+
+  lookupResult.appendChild(card);
+}
+
+function fillTappableWords(el, text) {
+  el.textContent = '';
+  const parts = String(text || '').split(/([A-Za-z]+(?:['’-][A-Za-z]+)*)/);
+  for (const part of parts) {
+    if (!part) continue;
+    if (/^[A-Za-z]/.test(part)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tappable-word';
+      btn.textContent = part;
+      btn.setAttribute('aria-label', '查单词 ' + part);
+      btn.addEventListener('click', () => openLookup(part));
+      el.appendChild(btn);
+    } else {
+      el.appendChild(document.createTextNode(part));
+    }
+  }
 }
 
 function isChineseText(text) {
@@ -1142,6 +1500,22 @@ function bindEvents() {
 
   stopBtn.addEventListener('click', () => {
     stopSpeaking();
+  });
+
+  $('#btnLookup').addEventListener('click', () => openLookup(''));
+  $('#btnCloseLookup').addEventListener('click', closeLookup);
+  $('#lookupForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    primeSpeech();
+    const value = lookupInput.value.trim();
+    if (!value) {
+      toast('先输入要查的单词');
+      return;
+    }
+    doLookup(value);
+  });
+  lookupDialog.addEventListener('click', (event) => {
+    if (event.target === lookupDialog) closeLookup();
   });
 
   $('#btnSettings').addEventListener('click', openSettings);

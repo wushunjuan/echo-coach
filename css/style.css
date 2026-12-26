@@ -101,6 +101,7 @@ button { cursor: pointer; }
 }
 
 .icon-btn:active { transform: scale(0.95); }
+.icon-btn svg { display: block; }
 
 .top-actions {
   display: flex;
@@ -562,11 +563,13 @@ button { cursor: pointer; }
 
 .is-listening .mic-btn::after { animation-delay: 0.75s; }
 
-.text-form { display: flex; gap: 8px; }
+.text-form, .lookup-form { display: flex; gap: 8px; }
 .text-form[hidden] { display: none; }
 
-.text-form input {
+.text-form input,
+.lookup-form input {
   flex: 1;
+  min-width: 0;
   height: 46px;
   padding: 0 18px;
   border: 1px solid var(--line);
@@ -577,7 +580,8 @@ button { cursor: pointer; }
   outline: none;
 }
 
-.text-form input:focus {
+.text-form input:focus,
+.lookup-form input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(191, 59, 43, 0.12);
 }
@@ -731,6 +735,185 @@ input[type="range"] {
 .ghost-btn.full {
   width: 100%;
   margin-top: 10px;
+}
+
+/* ---- 查单词 ---- */
+
+.tappable-word {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted rgba(47, 111, 143, 0.4);
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tappable-word:active {
+  background: rgba(191, 59, 43, 0.16);
+  color: var(--accent-dark);
+}
+
+.lookup-inner {
+  max-height: 86vh;
+  max-height: 86dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.lookup-form { margin-bottom: 14px; }
+
+.lookup-hint { margin-top: 12px; }
+
+.lookup-result:empty { display: none; }
+
+.lookup-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 4px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+
+.lookup-card {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 4px solid #2f6f8f;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #fffdf7, #fdf5e8);
+  animation: rise 0.24s ease both;
+}
+
+.lookup-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lookup-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.lookup-word {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.lookup-ipa {
+  font-size: 14px;
+  color: #2f6f8f;
+  letter-spacing: 0.02em;
+}
+
+.lookup-meanings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lookup-meanings li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.lookup-pos {
+  flex: 0 0 auto;
+  min-width: 36px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #e7f0f5;
+  color: #2f6f8f;
+  font-size: 12px;
+  font-style: italic;
+  text-align: center;
+}
+
+.lookup-def {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.lookup-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lookup-example {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.lookup-example-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.lookup-example-text .en {
+  display: block;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.lookup-example-text .zh {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.lookup-note {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fbf1d6;
+  color: #6d5410;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.lookup-empty p {
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.lookup-suggests {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-2);
 }
 
 @media (min-width: 640px) {
